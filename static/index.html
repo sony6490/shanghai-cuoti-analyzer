@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>上海初高中错题分析系统 · 智能知识库与巩固训练</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-logo">错</span>
+        <div>
+          <h1>上海初高中错题分析系统</h1>
+          <p class="brand-sub">五四制初中 + 3+3新高考高中 · 自动判科 · 错因精讲 · 靶向巩固</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="topbar-center">
+      <label class="grade-switcher" title="随着孩子升学，切换年级即可自动启用对应年级的学科分类">
+        <span class="grade-label">当前学龄阶段</span>
+        <select id="globalGradeSelect"></select>
+      </label>
+      <span id="gradeHintBadge" class="grade-badge"></span>
+    </div>
+
+    <div class="topbar-right">
+      <button id="btnSeedDemo" class="btn btn-ghost" title="导入2道上海初一示例错题，立即体验系统">导入初一示例</button>
+      <button id="btnOpenSettings" class="btn btn-outline">
+        <span id="llmStatusDot" class="status-dot offline"></span>
+        模型设置
+      </button>
+    </div>
+  </header>
+
+  <nav class="main-nav">
+    <button class="nav-tab active" data-tab="upload">1. 上传入库与判科分析</button>
+    <button class="nav-tab" data-tab="kb">2. 错题知识库（按年级学科）</button>
+    <button class="nav-tab" data-tab="practice">3. 针对性巩固练习室</button>
+  </nav>
+
+  <main class="container">
+    <!-- TAB 1: 上传入库、判科与错题分析 -->
+    <section id="tab-upload" class="tab-panel active">
+      <div class="upload-layout">
+        <div class="card upload-card">
+          <div class="card-header">
+            <h2>上传错题资料</h2>
+            <span class="tag tag-blue">PDF / 图片 / Word (.docx)</span>
+          </div>
+
+          <div id="dropZone" class="drop-zone">
+            <input id="fileInput" type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.bmp,.docx,.txt" hidden />
+            <div class="drop-icon">📄</div>
+            <p class="drop-title">点击选择或拖拽试卷、错题照片、Word 到这里</p>
+            <p class="drop-desc">支持多文件同时上传 · 自动 OCR 提取文字与页面渲染 · 先入库再判科</p>
+          </div>
+
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="uploadGradeSelect">资料所属年级</label>
+              <select id="uploadGradeSelect"></select>
+            </div>
+            <div class="form-group">
+              <label for="uploadSubjectSelect">科目识别模式</label>
+              <select id="uploadSubjectSelect"></select>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="uploadNotes">补充说明（可选，例如：第3题算错了 / 老师红笔圈出的那题）</label>
+            <textarea id="uploadNotes" rows="2" placeholder="可备注孩子当时的想法或重点需要分析哪几题..."></textarea>
+          </div>
+
+          <div id="selectedFilesPreview" class="selected-files hidden"></div>
+
+          <button id="btnUploadSubmit" class="btn btn-primary btn-block" disabled>
+            上传入知识库并自动识别科目
+          </button>
+
+          <div class="pipeline-tips">
+            <h4>处理流程</h4>
+            <ol>
+              <li><strong>入知识库</strong>：保留原件并提取文字/高清页面图存入本地 SQLite。</li>
+              <li><strong>智能判科</strong>：按当前年级（如上海初一 / 升入初二后含物理）自动识别科目。</li>
+              <li><strong>错因与知识点精讲</strong>：定位错因、对照上海教材讲透知识点。</li>
+              <li><strong>出巩固练习题</strong>：针对薄弱点生成变式题，在线作答批改。</li>
+            </ol>
+          </div>
+        </div>
+
+        <div class="card result-card">
+          <div class="card-header">
+            <h2>识别与分析工作区</h2>
+            <span id="workspaceBadge" class="tag">等待上传资料</span>
+          </div>
+          <div id="uploadWorkspace" class="workspace-empty">
+            <div class="empty-illustration">🎯</div>
+            <p>上传一份错题图片、PDF 试卷或 Word 文档后，这里将立刻显示：</p>
+            <ul>
+              <li>科目智能判定结果（支持人工一键改判）</li>
+              <li>本地 OCR 提取内容与原图预览</li>
+              <li>AI 错题拆解、错因诊断与知识点讲解</li>
+              <li>一键针对性出巩固练习题</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: 错题知识库 -->
+    <section id="tab-kb" class="tab-panel">
+      <div class="stats-grid" id="kbStatsGrid"></div>
+
+      <div class="card kb-filter-card">
+        <div class="kb-filter-top">
+          <div class="grade-scope-row">
+            <label>查看年级档案：</label>
+            <select id="kbGradeFilter"></select>
+            <span id="kbSubjectMetaHint" class="muted-text"></span>
+          </div>
+          <div class="kb-actions">
+            <input id="kbSearchInput" type="search" placeholder="搜索题干、知识点、文件名..." />
+            <select id="kbStatusFilter">
+              <option value="全部">全部状态</option>
+              <option value="待巩固">待巩固</option>
+              <option value="练习中">练习中</option>
+              <option value="已掌握">已掌握</option>
+            </select>
+            <button id="btnExportPrintable" class="btn btn-outline">导出打印巩固单</button>
+          </div>
+        </div>
+
+        <div id="kbSubjectPills" class="subject-pills"></div>
+        <div id="kbWeaknessBar" class="weakness-bar hidden"></div>
+      </div>
+
+      <div class="kb-subtabs">
+        <button class="subtab-btn active" data-subtab="mistakes">错题卡片库</button>
+        <button class="subtab-btn" data-subtab="documents">已入库原始资料</button>
+      </div>
+
+      <div id="kbMistakesList" class="mistakes-grid"></div>
+      <div id="kbDocumentsList" class="documents-grid hidden"></div>
+    </section>
+
+    <!-- TAB 3: 巩固练习室 -->
+    <section id="tab-practice" class="tab-panel">
+      <div class="practice-layout">
+        <div class="card practice-sidebar">
+          <div class="card-header">
+            <h3>巩固练习卷列表</h3>
+            <span id="practiceListCount" class="tag">0 份</span>
+          </div>
+          <div id="practiceList" class="practice-list"></div>
+        </div>
+
+        <div class="card practice-main">
+          <div id="practiceDetail" class="workspace-empty">
+            <div class="empty-illustration">✍️</div>
+            <p>从左侧选择一份巩固练习卷，或在错题卡上点击「出巩固练习题」即可开始针对性训练。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 错题详情与出题弹窗 -->
+  <div id="mistakeModal" class="modal hidden">
+    <div class="modal-backdrop" data-close="mistakeModal"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h3 id="mistakeModalTitle">错题详情与知识点精讲</h3>
+        <button class="modal-close" data-close="mistakeModal">×</button>
+      </div>
+      <div id="mistakeModalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- 模型设置弹窗 -->
+  <div id="settingsModal" class="modal hidden">
+    <div class="modal-backdrop" data-close="settingsModal"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3>国内大模型与视觉识别设置</h3>
+        <button class="modal-close" data-close="settingsModal">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="cfgProvider">模型服务商预设</label>
+          <select id="cfgProvider"></select>
+          <p id="cfgProviderHint" class="field-hint"></p>
+        </div>
+
+        <div class="form-group">
+          <label for="cfgBaseUrl">API Base URL（OpenAI 兼容地址）</label>
+          <input id="cfgBaseUrl" type="text" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" />
+        </div>
+
+        <div class="form-group">
+          <label for="cfgApiKey">API Key <span id="cfgKeySavedTip" class="muted-text"></span></label>
+          <input id="cfgApiKey" type="password" placeholder="粘贴 API Key（留空则保留已保存的 Key）" />
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="cfgTextModel">文本分析与出题模型</label>
+            <input id="cfgTextModel" type="text" placeholder="如 qwen-plus / deepseek-chat" />
+          </div>
+          <div class="form-group">
+            <label for="cfgVisionModel">多模态看图模型（可选）</label>
+            <input id="cfgVisionModel" type="text" placeholder="如 qwen-vl-max / glm-4v-plus" />
+          </div>
+        </div>
+
+        <label class="checkbox-row">
+          <input id="cfgUseVision" type="checkbox" checked />
+          <span>上传图片或扫描 PDF 时优先使用视觉模型直接看图（几何图形/手写批改更精准，失败自动降级本地 OCR + 文本模型）</span>
+        </label>
+
+        <div id="cfgTestResult" class="alert hidden"></div>
+
+        <div class="modal-footer">
+          <button id="btnTestLlm" class="btn btn-outline">测试连通性</button>
+          <button id="btnSaveLlm" class="btn btn-primary">保存设置</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,200 @@
+# -*- coding: utf-8 -*-
+"""国内大模型（DeepSeek / 通义千问 / 智谱 GLM / Kimi / Ollama）OpenAI 兼容接口客户端。"""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from database import DATA_DIR, get_setting
+
+
+class LLMNotConfiguredError(RuntimeError):
+    """未配置 API Key 或接口地址时抛出。"""
+
+
+class LLMRequestError(RuntimeError):
+    """大模型接口调用失败时抛出。"""
+
+
+def get_llm_config() -> dict[str, Any]:
+    cfg = get_setting("llm_config", {}) or {}
+    return {
+        "provider": cfg.get("provider", "qwen"),
+        "base_url": str(cfg.get("base_url", "")).strip().rstrip("/"),
+        "api_key": str(cfg.get("api_key", "")).strip(),
+        "text_model": str(cfg.get("text_model", "")).strip(),
+        "vision_model": str(cfg.get("vision_model", "")).strip(),
+        "use_vision": bool(cfg.get("use_vision", True)),
+    }
+
+
+def is_llm_ready(cfg: dict[str, Any] | None = None) -> bool:
+    c = cfg or get_llm_config()
+    if not c["base_url"] or not (c["text_model"] or c["vision_model"]):
+        return False
+    if c["provider"] == "ollama":
+        return True
+    return bool(c["api_key"])
+
+
+def _encode_image_data_url(rel_path: str) -> str | None:
+    full_path = DATA_DIR / rel_path
+    if not full_path.exists():
+        return None
+    raw = full_path.read_bytes()
+    b64 = base64.b64encode(raw).decode("ascii")
+    return f"data:image/png;base64,{b64}"
+
+
+def chat_completion(
+    system_prompt: str,
+    user_prompt: str,
+    image_rel_paths: list[str] | None = None,
+    temperature: float = 0.2,
+    timeout: int = 120,
+) -> str:
+    """调用 OpenAI 兼容 /chat/completions；如配置了视觉模型且提供图片，优先使用视觉模型，失败时降级文本模型。"""
+    cfg = get_llm_config()
+    if not is_llm_ready(cfg):
+        raise LLMNotConfiguredError("尚未配置大模型 API Key（请在右上角【模型设置】中填写 DeepSeek / 通义千问 / 智谱 / Kimi 或本地 Ollama 配置）。")
+
+    images = [p for p in (image_rel_paths or []) if (DATA_DIR / p).exists()][:3]
+    use_vision_now = bool(images and cfg["use_vision"] and cfg["vision_model"])
+
+    if use_vision_now:
+        try:
+            content_parts: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
+            for rel in images:
+                data_url = _encode_image_data_url(rel)
+                if data_url:
+                    content_parts.append({"type": "image_url", "image_url": {"url": data_url}})
+            return _post_chat(
+                base_url=cfg["base_url"],
+                api_key=cfg["api_key"] or "ollama",
+                model=cfg["vision_model"],
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": content_parts},
+                ],
+                temperature=temperature,
+                timeout=timeout,
+            )
+        except LLMRequestError:
+            if not cfg["text_model"]:
+                raise
+
+    model_name = cfg["text_model"] or cfg["vision_model"]
+    return _post_chat(
+        base_url=cfg["base_url"],
+        api_key=cfg["api_key"] or "ollama",
+        model=model_name,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        temperature=temperature,
+        timeout=timeout,
+    )
+
+
+def _post_chat(
+    base_url: str,
+    api_key: str,
+    model: str,
+    messages: list[dict[str, Any]],
+    temperature: float,
+    timeout: int,
+) -> str:
+    url = f"{base_url}/chat/completions"
+    payload = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+    }
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        choices = data.get("choices") or []
+        if not choices:
+            raise LLMRequestError(f"模型返回空结果: {data}")
+        msg = choices[0].get("message", {})
+        content = msg.get("content", "")
+        if isinstance(content, list):
+            content = "".join(
+                part.get("text", "") for part in content if isinstance(part, dict)
+            )
+        return str(content).strip()
+    except urllib.error.HTTPError as exc:
+        err_text = exc.read().decode("utf-8", errors="ignore")
+        raise LLMRequestError(f"模型接口 HTTP {exc.code}: {err_text[:400]}") from exc
+    except urllib.error.URLError as exc:
+        raise LLMRequestError(f"无法连接到模型接口 ({url}): {exc.reason}") from exc
+    except Exception as exc:
+        raise LLMRequestError(f"调用大模型异常: {exc}") from exc
+
+
+def extract_json_from_text(raw: str) -> Any:
+    """稳健提取模型输出中的 JSON（兼容 ```json 代码块及前后解释文字）。"""
+    cleaned = raw.strip()
+    fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned, re.IGNORECASE)
+    if fence:
+        cleaned = fence.group(1).strip()
+
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        pass
+
+    for open_ch, close_ch in (("{", "}"), ("[", "]")):
+        start = cleaned.find(open_ch)
+        end = cleaned.rfind(close_ch)
+        if start != -1 and end > start:
+            snippet = cleaned[start : end + 1]
+            try:
+                return json.loads(snippet)
+            except json.JSONDecodeError:
+                continue
+    raise ValueError(f"未能从模型响应中解析出有效 JSON：{raw[:300]}")
+
+
+def test_connection(override_cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """测试当前或待保存的大模型配置是否连通。"""
+    cfg = override_cfg or get_llm_config()
+    base_url = str(cfg.get("base_url", "")).strip().rstrip("/")
+    api_key = str(cfg.get("api_key", "")).strip()
+    provider = str(cfg.get("provider", "qwen")).strip()
+    model = str(cfg.get("text_model") or cfg.get("vision_model") or "").strip()
+
+    if not base_url or not model:
+        return {"ok": False, "message": "请填写完整的 Base URL 和模型名称。"}
+    if provider != "ollama" and not api_key:
+        return {"ok": False, "message": "请先填写 API Key。"}
+
+    try:
+        reply = _post_chat(
+            base_url=base_url,
+            api_key=api_key or "ollama",
+            model=model,
+            messages=[{"role": "user", "content": "请仅回复：OK"}],
+            temperature=0.0,
+            timeout=25,
+        )
+        return {"ok": True, "message": f"连接成功！模型 {model} 响应：{reply[:40]}"}
+    except Exception as exc:
+        return {"ok": False, "message": str(exc)}

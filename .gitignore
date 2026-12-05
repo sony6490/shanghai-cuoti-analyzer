@@ -1,0 +1,20 @@
+# 本地知识库、上传原件、渲染图片与 API Key 配置（严禁上传至公开仓库）
+data/
+*.db
+*.sqlite
+*.sqlite3
+
+# Python 缓存与虚拟环境
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# 环境变量与临时文件
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db
