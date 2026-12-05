@@ -198,3 +198,36 @@ def test_connection(override_cfg: dict[str, Any] | None = None) -> dict[str, Any
         return {"ok": True, "message": f"连接成功！模型 {model} 响应：{reply[:40]}"}
     except Exception as exc:
         return {"ok": False, "message": str(exc)}
+
+
+def fetch_available_models(override_cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """调用 OpenAI 兼容 /models 接口拉取当前 Key 实际可用的模型列表。"""
+    cfg = override_cfg or get_llm_config()
+    base_url = str(cfg.get("base_url", "")).strip().rstrip("/")
+    api_key = str(cfg.get("api_key", "")).strip()
+    provider = str(cfg.get("provider", "qwen")).strip()
+
+    if not base_url:
+        return {"ok": False, "models": [], "message": "请先填写 API Base URL。"}
+    if provider != "ollama" and not api_key:
+        return {"ok": False, "models": [], "message": "请先填写 API Key 再拉取模型列表。"}
+
+    url = f"{base_url}/models"
+    req = urllib.request.Request(
+        url,
+        headers={"Authorization": f"Bearer {api_key or 'ollama'}"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        items = data.get("data") or []
+        models = sorted({str(m.get("id", "")).strip() for m in items if isinstance(m, dict) and m.get("id")})
+        if not models:
+            return {"ok": False, "models": [], "message": "接口未返回可用模型列表，可参考上方推荐模型手动填写。"}
+        return {"ok": True, "models": models, "message": f"已获取 {len(models)} 个可用模型，点击下方标签即可填入。"}
+    except urllib.error.HTTPError as exc:
+        err_text = exc.read().decode("utf-8", errors="ignore")
+        return {"ok": False, "models": [], "message": f"拉取模型列表失败 HTTP {exc.code}: {err_text[:250]}"}
+    except Exception as exc:
+        return {"ok": False, "models": [], "message": f"拉取模型列表异常: {exc}"}

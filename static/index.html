@@ -207,13 +207,15 @@
         <div class="form-row-2">
           <div class="form-group">
             <label for="cfgTextModel">文本分析与出题模型</label>
-            <input id="cfgTextModel" type="text" placeholder="如 qwen-plus / deepseek-chat" />
+            <input id="cfgTextModel" type="text" placeholder="如 qwen3.7-plus / qwen-plus / deepseek-chat" />
           </div>
           <div class="form-group">
             <label for="cfgVisionModel">多模态看图模型（可选）</label>
-            <input id="cfgVisionModel" type="text" placeholder="如 qwen-vl-max / glm-4v-plus" />
+            <input id="cfgVisionModel" type="text" placeholder="如 qwen3.7-plus / qwen-vl-max / glm-4v-plus" />
           </div>
         </div>
+
+        <div id="cfgSuggestedModels" class="subject-chip-group" style="margin-bottom:10px;"></div>
 
         <label class="checkbox-row">
           <input id="cfgUseVision" type="checkbox" checked />
@@ -223,6 +225,7 @@
         <div id="cfgTestResult" class="alert hidden"></div>
 
         <div class="modal-footer">
+          <button id="btnFetchModels" class="btn btn-ghost">拉取可用模型</button>
           <button id="btnTestLlm" class="btn btn-outline">测试连通性</button>
           <button id="btnSaveLlm" class="btn btn-primary">保存设置</button>
         </div>

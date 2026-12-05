@@ -841,14 +841,45 @@ $("btnOpenSettings").addEventListener("click", () => {
   openModal("settingsModal");
 });
 
+function renderSuggestedModelChips(modelsList, label = "常用模型快速填入：") {
+  const box = $("cfgSuggestedModels");
+  if (!box) return;
+  if (!modelsList || !modelsList.length) {
+    box.innerHTML = "";
+    return;
+  }
+  box.innerHTML =
+    `<span class="muted-text" style="line-height:26px;">${escapeHtml(label)}</span>` +
+    modelsList
+      .map(
+        (m) =>
+          `<button type="button" class="subject-chip" onclick="applyModelChip('${escapeHtml(m)}')">${escapeHtml(m)}</button>`
+      )
+      .join("");
+}
+
+window.applyModelChip = function (modelId) {
+  $("cfgTextModel").value = modelId;
+  const provider = $("cfgProvider").value;
+  if (
+    provider === "bailian_token_plan" ||
+    provider === "bailian_coding_plan" ||
+    /vl|vision|qwen3\.|qwen4/i.test(modelId)
+  ) {
+    $("cfgVisionModel").value = modelId;
+  }
+};
+
 function populateSettingsModal() {
   const sel = $("cfgProvider");
   sel.innerHTML = Object.entries(state.llmPresets)
     .map(([k, v]) => `<option value="${k}">${escapeHtml(v.label)}</option>`)
     .join("");
   const cfg = state.llmConfig || {};
-  sel.value = cfg.provider || "qwen";
-  $("cfgProviderHint").textContent = state.llmPresets[sel.value]?.hint || "";
+  sel.value = cfg.provider || "bailian_token_plan";
+  if (!state.llmPresets[sel.value]) sel.value = "qwen";
+  const preset = state.llmPresets[sel.value] || {};
+  $("cfgProviderHint").textContent = preset.hint || "";
   $("cfgBaseUrl").value = cfg.base_url || "";
   $("cfgTextModel").value = cfg.text_model || "";
   $("cfgVisionModel").value = cfg.vision_model || "";
@@ -856,6 +887,7 @@ function populateSettingsModal() {
   $("cfgApiKey").value = "";
   $("cfgKeySavedTip").textContent = cfg.has_api_key ? `（已保存：${cfg.api_key_masked}）` : "（尚未保存）";
   $("cfgTestResult").classList.add("hidden");
+  renderSuggestedModelChips(preset.suggested_models || []);
 }
 
 $("cfgProvider").addEventListener("change", (e) => {
@@ -865,6 +897,7 @@ $("cfgProvider").addEventListener("change", (e) => {
   if (preset.base_url) $("cfgBaseUrl").value = preset.base_url;
   $("cfgTextModel").value = preset.text_model || "";
   $("cfgVisionModel").value = preset.vision_model || "";
+  renderSuggestedModelChips(preset.suggested_models || []);
 });
 
 function collectLlmForm() {
@@ -879,19 +912,46 @@ function collectLlmForm() {
   };
 }
 
+$("btnFetchModels").addEventListener("click", async () => {
+  const box = $("cfgTestResult");
+  box.className = "alert";
+  box.textContent = "正在从当前 Base URL 拉取可用模型列表...";
+  box.classList.remove("hidden");
+  try {
+    const res = await apiFetch("/api/settings/llm/models", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(collectLlmForm()),
+    });
+    box.className = `alert ${res.ok ? "alert-ok" : "alert-err"}`;
+    box.textContent = res.message;
+    if (res.ok && res.models?.length) {
+      renderSuggestedModelChips(res.models, "当前账号可用模型（点击填入）：");
+    }
+  } catch (err) {
+    box.className = "alert alert-err";
+    box.textContent = err.message;
+  }
+});
+
 $("btnTestLlm").addEventListener("click", async () => {
   const box = $("cfgTestResult");
   box.className = "alert";
   box.textContent = "正在测试连通性，请稍候...";
   box.classList.remove("hidden");
 
-  const res = await apiFetch("/api/settings/llm/test", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(collectLlmForm()),
-  });
-  box.className = `alert ${res.ok ? "alert-ok" : "alert-err"}`;
-  box.textContent = res.message;
+  try {
+    const res = await apiFetch("/api/settings/llm/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(collectLlmForm()),
+    });
+    box.className = `alert ${res.ok ? "alert-ok" : "alert-err"}`;
+    box.textContent = res.message;
+  } catch (err) {
+    box.className = "alert alert-err";
+    box.textContent = err.message;
+  }
 });
 
 $("btnSaveLlm").addEventListener("click", async () => {

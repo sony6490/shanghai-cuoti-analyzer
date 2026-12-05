@@ -16,26 +16,45 @@ UPLOADS_DIR = DATA_DIR / "uploads"
 RENDERS_DIR = DATA_DIR / "renders"
 DB_PATH = DATA_DIR / "cuoti_kb.db"
 
-LLM_PRESETS: dict[str, dict[str, str]] = {
+LLM_PRESETS: dict[str, dict[str, Any]] = {
+    "bailian_token_plan": {
+        "label": "阿里云百炼 Token Plan（订阅套餐 sk-sp-）",
+        "base_url": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+        "text_model": "qwen3.7-plus",
+        "vision_model": "qwen3.7-plus",
+        "suggested_models": ["qwen3.7-plus", "qwen3.8-max", "qwen4-max", "qwen3.8-flash", "auto"],
+        "hint": "请填写百炼 Token Plan 页面生成的专属 Key（sk-sp- 开头）。若提示模型不存在，可点下方【拉取可用模型】查看当前套餐实际可用模型 ID。",
+    },
+    "bailian_coding_plan": {
+        "label": "阿里云百炼 Coding Plan（编程套餐 sk-sp-）",
+        "base_url": "https://coding.dashscope.aliyuncs.com/v1",
+        "text_model": "qwen3.7-plus",
+        "vision_model": "qwen3.7-plus",
+        "suggested_models": ["qwen3.7-plus", "qwen3.6-plus", "qwen3.5-plus", "kimi-k2.5", "glm-5", "MiniMax-M2.5"],
+        "hint": "请填写百炼 Coding Plan 专属 Key（sk-sp- 开头），不可与通用按量付费 Key 混用；qwen3.7-plus / qwen3.6-plus 原生支持看图。",
+    },
+    "qwen": {
+        "label": "通义千问 Qwen（阿里云百炼·按量付费）",
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "text_model": "qwen-plus",
+        "vision_model": "qwen-vl-max",
+        "suggested_models": ["qwen-plus", "qwen-max", "qwen-turbo", "qwen-vl-max", "qwen-vl-plus"],
+        "hint": "适用于百炼通用按量付费 API Key（sk- 开头，非 sk-sp-）；支持 qwen-vl-max 多模态看图。",
+    },
     "deepseek": {
         "label": "DeepSeek（深度求索）",
         "base_url": "https://api.deepseek.com/v1",
         "text_model": "deepseek-chat",
         "vision_model": "",
+        "suggested_models": ["deepseek-chat", "deepseek-reasoner"],
         "hint": "文本推理性价比极高；图片会先经本地 RapidOCR 识别后交由 DeepSeek 深度分析。",
-    },
-    "qwen": {
-        "label": "通义千问 Qwen（阿里云百炼）",
-        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-        "text_model": "qwen-plus",
-        "vision_model": "qwen-vl-max",
-        "hint": "支持多模态视觉（qwen-vl-max），可直接看清几何图、手写算式与红笔批改。",
     },
     "zhipu": {
         "label": "智谱 GLM（BigModel）",
         "base_url": "https://open.bigmodel.cn/api/paas/v4",
         "text_model": "glm-4-plus",
         "vision_model": "glm-4v-plus",
+        "suggested_models": ["glm-4-plus", "glm-4-flash", "glm-4v-plus"],
         "hint": "支持文本与 glm-4v-plus 多模态看图解题。",
     },
     "kimi": {
@@ -43,6 +62,7 @@ LLM_PRESETS: dict[str, dict[str, str]] = {
         "base_url": "https://api.moonshot.cn/v1",
         "text_model": "moonshot-v1-8k",
         "vision_model": "moonshot-v1-8k-vision-preview",
+        "suggested_models": ["moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-8k-vision-preview"],
         "hint": "长文本与试卷整页识别能力强。",
     },
     "ollama": {
@@ -50,6 +70,7 @@ LLM_PRESETS: dict[str, dict[str, str]] = {
         "base_url": "http://localhost:11434/v1",
         "text_model": "qwen2.5:7b",
         "vision_model": "qwen2.5vl:7b",
+        "suggested_models": ["qwen2.5:7b", "qwen2.5:14b", "qwen2.5vl:7b"],
         "hint": "无需联网与 API Key，需本机已启动 Ollama 并拉取对应模型。",
     },
     "custom": {
@@ -57,6 +78,7 @@ LLM_PRESETS: dict[str, dict[str, str]] = {
         "base_url": "",
         "text_model": "",
         "vision_model": "",
+        "suggested_models": [],
         "hint": "填写任意兼容 /chat/completions 的服务地址与模型名。",
     },
 }

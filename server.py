@@ -54,7 +54,13 @@ from database import (
     update_mistake,
 )
 from extractor import extract_content
-from llm_client import LLMNotConfiguredError, get_llm_config, is_llm_ready, test_connection
+from llm_client import (
+    LLMNotConfiguredError,
+    fetch_available_models,
+    get_llm_config,
+    is_llm_ready,
+    test_connection,
+)
 
 STATIC_DIR = BASE_DIR / "static"
 
@@ -388,6 +394,16 @@ class CuotiHandler(BaseHTTPRequestHandler):
                     "vision_model": data.get("vision_model", existing["vision_model"]),
                 }
                 return self._send_json(test_connection(test_cfg))
+
+            if path == "/api/settings/llm/models":
+                data = self._read_json_body()
+                existing = get_llm_config()
+                query_cfg = {
+                    "provider": data.get("provider", existing["provider"]),
+                    "base_url": data.get("base_url", existing["base_url"]),
+                    "api_key": str(data.get("api_key", "")).strip() or existing["api_key"],
+                }
+                return self._send_json(fetch_available_models(query_cfg))
 
             if path == "/api/demo/seed":
                 res = _build_demo_records()
