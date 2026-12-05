@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>智慧文化错题采集助手</title>
+  <style>
+    body {
+      width: 320px;
+      margin: 0;
+      padding: 14px;
+      font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+      color: #0f172a;
+      background: #f8fafc;
+      font-size: 13px;
+    }
+    h1 {
+      font-size: 15px;
+      margin: 0 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+    }
+    .status-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+    }
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #ef4444;
+    }
+    .dot.online {
+      background: #22c55e;
+    }
+    .muted {
+      color: #64748b;
+      font-size: 12px;
+      margin-top: 4px;
+    }
+    label.toggle {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 0;
+      cursor: pointer;
+    }
+    .input-group {
+      display: flex;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    input[type="text"] {
+      flex: 1;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 12px;
+    }
+    button {
+      border: none;
+      border-radius: 7px;
+      padding: 7px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-primary {
+      background: #2563eb;
+      color: #ffffff;
+      width: 100%;
+    }
+    .btn-outline {
+      background: #e2e8f0;
+      color: #0f172a;
+    }
+  </style>
+</head>
+<body>
+  <h1>
+    <span>智慧文化错题采集助手</span>
+    <span id="countBadge" style="font-size:12px;color:#2563eb;">已采 0 条</span>
+  </h1>
+
+  <div class="card">
+    <div class="status-row">
+      <span id="statusDot" class="dot"></span>
+      <span id="statusText">正在检测本地错题系统...</span>
+    </div>
+    <div id="gradeText" class="muted"></div>
+  </div>
+
+  <div class="card">
+    <label class="toggle">
+      <span>通关挑战答错自动入库</span>
+      <input id="chkChallenge" type="checkbox" />
+    </label>
+    <label class="toggle">
+      <span>生字/成语/诗词/文言点「不会」入库</span>
+      <input id="chkUnknown" type="checkbox" />
+    </label>
+    <label class="toggle">
+      <span>入库时自动 AI 深度精讲（需配 Key）</span>
+      <input id="chkEnrich" type="checkbox" />
+    </label>
+  </div>
+
+  <div class="card">
+    <div style="font-weight:600;">本地错题系统地址</div>
+    <div class="input-group">
+      <input id="serverUrlInput" type="text" placeholder="http://127.0.0.1:8765" />
+      <button id="btnSaveUrl" class="btn-outline">保存</button>
+    </div>
+  </div>
+
+  <button id="btnOpenSystem" class="btn-primary">打开上海初高中错题分析系统</button>
+
+  <script src="popup.js"></script>
+</body>
+</html>

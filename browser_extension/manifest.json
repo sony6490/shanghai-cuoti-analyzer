@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "上海错题系统 · 智慧文化采集助手",
+  "version": "1.0.0",
+  "description": "在智慧文化学习系统（zhwhxx.com）做题或学习时，自动将错题与薄弱字词/诗词/文言卡同步至本地「上海初高中错题分析系统」。",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://www.zhwhxx.com/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "智慧文化错题采集助手"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.zhwhxx.com/*"],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}

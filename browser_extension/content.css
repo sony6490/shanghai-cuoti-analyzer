@@ -1,0 +1,95 @@
+/* 顺手改善智慧文化登录页「点击获取」按钮鼠标提示 */
+.is_code {
+  cursor: pointer !important;
+}
+
+#cuoti-ext-dock {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 99999;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(15, 23, 42, 0.92);
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 999px;
+  padding: 7px 12px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.28);
+  font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+  font-size: 13px;
+  line-height: 1.2;
+  backdrop-filter: blur(6px);
+}
+
+#cuoti-ext-dock .cuoti-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #22c55e;
+  flex-shrink: 0;
+}
+
+#cuoti-ext-dock .cuoti-dot.offline {
+  background: #ef4444;
+}
+
+#cuoti-ext-dock .cuoti-label {
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #cbd5e1;
+}
+
+#cuoti-ext-dock button {
+  appearance: none;
+  border: none;
+  border-radius: 999px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 11px;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+#cuoti-ext-dock button:hover {
+  background: #1d4ed8;
+}
+
+#cuoti-ext-dock button:disabled {
+  background: #475569;
+  cursor: not-allowed;
+}
+
+#cuoti-ext-toast {
+  position: fixed;
+  top: 18px;
+  right: 18px;
+  z-index: 100000;
+  background: #0f172a;
+  color: #f8fafc;
+  border-left: 4px solid #22c55e;
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+  font-size: 13px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.28);
+  max-width: 320px;
+  opacity: 0;
+  transform: translateY(-8px);
+  pointer-events: none;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+#cuoti-ext-toast.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+#cuoti-ext-toast.error {
+  border-left-color: #ef4444;
+}

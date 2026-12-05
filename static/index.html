@@ -27,6 +27,7 @@
     </div>
 
     <div class="topbar-right">
+      <button id="btnOpenTrash" class="btn btn-ghost" title="查看已删除内容（保留5天，到期自动彻底删除）">🗑️ 回收站 (0)</button>
       <button id="btnSeedDemo" class="btn btn-ghost" title="导入2道上海初一示例错题，立即体验系统">导入初一示例</button>
       <button id="btnOpenSettings" class="btn btn-outline">
         <span id="llmStatusDot" class="status-dot offline"></span>
@@ -93,8 +94,14 @@
 
         <div class="card result-card">
           <div class="card-header">
-            <h2>识别与分析工作区</h2>
-            <span id="workspaceBadge" class="tag">等待上传资料</span>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <h2>识别与分析工作区</h2>
+              <span id="workspaceBadge" class="tag">等待上传资料</span>
+            </div>
+            <div id="workspaceNavBar" class="hidden" style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-outline btn-sm" onclick="resetUploadWorkspace()">← 返回初始上传与最近历史</button>
+              <button type="button" class="btn btn-ghost btn-sm" onclick="returnToHistoryTimeline()">查看完整历史时间线 →</button>
+            </div>
           </div>
           <div id="uploadWorkspace" class="workspace-empty">
             <div class="empty-illustration">🎯</div>
@@ -105,6 +112,7 @@
               <li>AI 错题拆解、错因诊断与知识点讲解</li>
               <li>一键针对性出巩固练习题</li>
             </ul>
+            <div id="recentHistoryBox" class="recent-history-box hidden"></div>
           </div>
         </div>
       </div>
@@ -123,6 +131,19 @@
           </div>
           <div class="kb-actions">
             <input id="kbSearchInput" type="search" placeholder="搜索题干、知识点、文件名..." />
+            <select id="kbDateFilter">
+              <option value="all">全部时间</option>
+              <option value="today">今天</option>
+              <option value="7d">最近 7 天</option>
+              <option value="30d">最近 30 天</option>
+              <option value="custom">自定义起止日期</option>
+            </select>
+            <div class="date-range-inputs">
+              <input id="kbStartDate" type="date" title="开始日期" />
+              <span class="muted-text">至</span>
+              <input id="kbEndDate" type="date" title="结束日期" />
+              <button id="btnClearDates" type="button" class="btn btn-ghost btn-sm hidden" title="清空日期筛选">清空</button>
+            </div>
             <select id="kbStatusFilter">
               <option value="全部">全部状态</option>
               <option value="待巩固">待巩固</option>
@@ -137,13 +158,29 @@
         <div id="kbWeaknessBar" class="weakness-bar hidden"></div>
       </div>
 
-      <div class="kb-subtabs">
-        <button class="subtab-btn active" data-subtab="mistakes">错题卡片库</button>
-        <button class="subtab-btn" data-subtab="documents">已入库原始资料</button>
+      <div class="kb-subtabs-row">
+        <div class="kb-subtabs">
+          <button class="subtab-btn active" data-subtab="mistakes">错题卡片库</button>
+          <button class="subtab-btn" data-subtab="timeline">分析历史时间线</button>
+          <button class="subtab-btn" data-subtab="documents">已入库原始资料</button>
+          <button class="subtab-btn" data-subtab="reviews">综合 Review 报告</button>
+          <button class="subtab-btn" data-subtab="trash">🗑️ 回收站 (0)</button>
+        </div>
+
+        <div id="selectionToolbar" class="selection-toolbar">
+          <span id="selectedCountBadge" class="tag">已勾选 0 题</span>
+          <button type="button" id="btnSelectAllVisible" class="btn btn-outline btn-sm">全选当前筛选</button>
+          <button type="button" id="btnClearSelection" class="btn btn-ghost btn-sm hidden">清空勾选</button>
+          <button type="button" id="btnOpenBatchReview" class="btn btn-primary btn-sm" disabled>AI 综合整理与共性 Review</button>
+          <button type="button" id="btnBatchDeleteMistakes" class="btn btn-danger-outline btn-sm" disabled>批量删除已选</button>
+        </div>
       </div>
 
       <div id="kbMistakesList" class="mistakes-grid"></div>
+      <div id="kbTimelineList" class="timeline-list hidden"></div>
       <div id="kbDocumentsList" class="documents-grid hidden"></div>
+      <div id="kbReviewsList" class="timeline-list hidden"></div>
+      <div id="kbTrashList" class="timeline-list hidden"></div>
     </section>
 
     <!-- TAB 3: 巩固练习室 -->
@@ -179,6 +216,18 @@
     </div>
   </div>
 
+  <!-- 综合共性 Review 弹窗 -->
+  <div id="reviewModal" class="modal hidden">
+    <div class="modal-backdrop" data-close="reviewModal"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h3>历史错题综合整理与共性 Review</h3>
+        <button class="modal-close" data-close="reviewModal">×</button>
+      </div>
+      <div id="reviewModalBody" class="modal-body"></div>
+    </div>
+  </div>
+
   <!-- 模型设置弹窗 -->
   <div id="settingsModal" class="modal hidden">
     <div class="modal-backdrop" data-close="settingsModal"></div>
@@ -206,13 +255,18 @@
 
         <div class="form-row-2">
           <div class="form-group">
-            <label for="cfgTextModel">文本分析与出题模型</label>
-            <input id="cfgTextModel" type="text" placeholder="如 qwen3.7-plus / qwen-plus / deepseek-chat" />
+            <label for="cfgTextModel">深度分析模型（精讲/复杂拆题）</label>
+            <input id="cfgTextModel" type="text" placeholder="如 qwen3.8-max / deepseek-chat" />
           </div>
           <div class="form-group">
-            <label for="cfgVisionModel">多模态看图模型（可选）</label>
-            <input id="cfgVisionModel" type="text" placeholder="如 qwen3.7-plus / qwen-vl-max / glm-4v-plus" />
+            <label for="cfgFastModel">快速出题模型（出巩固题提速 3~5 倍）</label>
+            <input id="cfgFastModel" type="text" placeholder="如 qwen3.8-flash（留空则沿用深度模型）" />
           </div>
+        </div>
+
+        <div class="form-group">
+          <label for="cfgVisionModel">多模态看图模型（可选）</label>
+          <input id="cfgVisionModel" type="text" placeholder="如 qwen4-max / qwen-vl-max / glm-4v-plus" />
         </div>
 
         <div id="cfgSuggestedModels" class="subject-chip-group" style="margin-bottom:10px;"></div>
@@ -233,6 +287,7 @@
     </div>
   </div>
 
+  <div id="asyncJobBanner" class="async-job-banner hidden"></div>
   <div id="toast" class="toast hidden"></div>
 
   <script src="/static/app.js"></script>

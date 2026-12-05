@@ -128,6 +128,7 @@ def classify_subject(
             image_rel_paths=image_rel_paths,
             temperature=0.1,
             timeout=60,
+            prefer_fast=not bool(image_rel_paths),
         )
         parsed = extract_json_from_text(raw)
         chosen = str(parsed.get("subject", "")).strip()
@@ -230,35 +231,36 @@ def generate_targeted_practice(
         "请只返回合法 JSON。"
     )
     user_prompt = f"""【学龄阶段】{stage_label} {grade_cfg['name']} · {subject}
-【原错题】{mistake['question_text']}
-【学生错因】{mistake.get('error_type', '')}：{mistake.get('error_analysis', '')}
+【原错题】{mistake['question_text'][:600]}
+【学生错因】{mistake.get('error_type', '')}：{mistake.get('error_analysis', '')[:350]}
 【薄弱知识点】{kps}
-【本次练习目标难度】{target_difficulty}
-【题目数量】{count} 道
+【本次难度】{target_difficulty}
+【题数】{count} 道
 
-请命制 {count} 道针对性巩固练习题（优先包含选择题和填空/简答题，便于检验是否真正跨过原来的坑），严格输出 JSON：
+请紧凑命制 {count} 道针对性巩固练习题（优先选择题/填空题，解法与防错提示各控制在 1~3 句精炼要点，加速输出），严格输出 JSON：
 {{
-  "target_weakness": "本次巩固训练聚焦的 1 句话核心弱点",
+  "target_weakness": "1句话核心弱点",
   "questions": [
     {{
       "index": 1,
       "type": "选择题 或 填空题 或 解答题",
       "stem": "题干内容",
       "options": ["A. ...", "B. ...", "C. ...", "D. ..."],
-      "answer": "标准答案（选择题请只写选项字母如 B；填空或解答题写清晰答案）",
-      "solution": "详细解题过程与为什么能避开原错题的坑",
-      "trap_tip": "这道题专门用来检验你是否还会犯的错误"
+      "answer": "标准答案（选择题只写字母如 B）",
+      "solution": "精炼解题过程与避坑要点",
+      "trap_tip": "1句话防错陷阱提示"
     }}
   ]
 }}
-注意：如果是填空题或解答题，options 请设为 []。"""
+注意：填空题或解答题 options 请设为 []。"""
 
     raw = chat_completion(
         system_prompt=system_prompt,
         user_prompt=user_prompt,
         image_rel_paths=None,
         temperature=0.4,
-        timeout=120,
+        timeout=90,
+        prefer_fast=True,
     )
     parsed = extract_json_from_text(raw)
     questions = parsed.get("questions") or []
@@ -376,4 +378,130 @@ def grade_practice_answers(
         "score": score,
         "total": len(questions),
         "results": results,
+    }
+
+
+def enrich_structured_mistake(mistake: dict[str, Any]) -> dict[str, Any]:
+    """对外部结构化采集的错题/薄弱卡（如智慧文化系统）进行上海初高中考纲级深度精讲扩写。"""
+    grade_cfg = get_grade_config(mistake.get("grade_id", "grade_7"))
+    subject = mistake.get("subject") or "语文"
+    sub_cat = mistake.get("sub_category") or subject
+    stage_label = _stage_label(grade_cfg)
+    subj_meta = next((s for s in grade_cfg["subjects"] if s["name"] == subject), None)
+    topics_hint = "、".join(subj_meta.get("topics", [])) if subj_meta else ""
+
+    system_prompt = (
+        f"你是一位精通{stage_label}【{grade_cfg['name']} - {subject}】课程与中高考考纲的资深语文名师。"
+        "现在需要把从外部题库采集的一道简略错题或薄弱知识卡，升级成适合上海学生复习的深度错题精讲卡片。"
+        "请只返回合法 JSON。"
+    )
+    user_prompt = f"""【学习阶段】{stage_label} {grade_cfg['name']} · {subject}（专项：{sub_cat}）
+【上海本年级核心考点参考】{topics_hint or '核心基础与阅读写作素养'}
+【题目/内容】
+{mistake.get('question_text', '')}
+
+【学生错解/薄弱状态】{mistake.get('student_answer', '') or '未标明'}
+【参考答案/原站释义】{mistake.get('correct_answer', '') or '见内容'}
+【原站简略解析】{mistake.get('knowledge_explanation', '') or mistake.get('error_analysis', '') or '无'}
+
+请结合上海初高中教材与考纲要求，输出如下 JSON：
+{{
+  "error_type": "从以下选最贴切的一类：概念混淆 / 字音字形辨析 / 词义成语误用 / 古诗文理解偏差 / 文学常识记忆偏差 / 审题漏条件 / 表达与规范扣分",
+  "error_analysis": "直击这道题的易错原因、常见干扰项陷阱或记忆盲区（80-180字）",
+  "knowledge_points": ["具体考点标签1", "具体考点标签2", "上海考纲关联标签3"],
+  "knowledge_explanation": "系统精讲：讲清词义/字源/典故/诗文主旨/常考辨析，并指出在上海初中或高中考试中通常如何考查（150-320字）",
+  "key_reminder": "一句话朗朗上口的防错口诀或秒杀提醒",
+  "difficulty": "基础 / 中等 / 拔高"
+}}"""
+
+    raw = chat_completion(
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        image_rel_paths=None,
+        temperature=0.25,
+        timeout=90,
+    )
+    parsed = extract_json_from_text(raw)
+    if not isinstance(parsed, dict) or not parsed.get("knowledge_explanation"):
+        raise ValueError("大模型未返回有效的精讲结果，请重试。")
+    kps = parsed.get("knowledge_points") or []
+    if isinstance(kps, str):
+        kps = [kps]
+    return {
+        "error_type": str(parsed.get("error_type", mistake.get("error_type", "概念混淆"))).strip(),
+        "error_analysis": str(parsed.get("error_analysis", "")).strip(),
+        "knowledge_points": [str(x).strip() for x in kps if str(x).strip()],
+        "knowledge_explanation": str(parsed.get("knowledge_explanation", "")).strip(),
+        "key_reminder": str(parsed.get("key_reminder", "")).strip(),
+        "difficulty": str(parsed.get("difficulty", "中等")).strip(),
+    }
+
+
+def review_mistakes_batch(
+    mistakes: list[dict[str, Any]],
+    user_question: str = "",
+    fast_mode: bool = False,
+    deep_thinking: bool = False,
+) -> dict[str, Any]:
+    """对用户选中的多条历史错题进行综合整理、共性诊断并回答用户提出的具体复习问题。
+    默认采用“深度教研直出”（旗舰模型 + 关闭冗余慢思考），兼顾教研深度与稳定性。
+    """
+    if not mistakes:
+        raise ValueError("请至少选择 1 道错题进行综合复盘。")
+
+    selected = mistakes[:20]
+    subjects = sorted({m.get("subject", "") for m in selected if m.get("subject")})
+    grades = sorted({get_grade_config(m.get("grade_id", "grade_7"))["name"] for m in selected})
+    question = (user_question or "").strip() or "请帮我总结这些错题的共性失分原因、高频薄弱知识点，并给出下一步最省力的复习建议。"
+
+    digest_lines: list[str] = []
+    for idx, m in enumerate(selected, start=1):
+        kps = "、".join((m.get("knowledge_points") or [])[:4])
+        digest_lines.append(
+            f"[{idx}] {m.get('subject', '')} | {m.get('mastery_status', '')} | 错{m.get('repeat_count', 1)}次 | {m.get('error_type', '')} | 考点:{kps}\n"
+            f"题:{(m.get('question_text') or '')[:160]} / 错解:{(m.get('student_answer') or '无')[:70]} / 正解:{(m.get('correct_answer') or '')[:80]}\n"
+            f"因:{(m.get('error_analysis') or '')[:110]}"
+        )
+
+    system_prompt = (
+        "你是一位熟悉上海初高中全科教研与学习诊断的资深学科顾问。"
+        "现在家长/学生挑选了一批历史错题，请你站在宏观角度进行综合复盘（Review），"
+        "挖掘跨题目的共性思维盲区、串联关联知识点，并直接、务实地回答用户提出的专项问题。"
+        "要求内容精炼直击要点，字符串内请使用纯文本与中文标点（如【】、序号分点），不要包含 ** 或 # 等 Markdown 符号。只返回合法 JSON。"
+    )
+    user_prompt = f"""【范围】年级：{'、'.join(grades)} ｜ 学科：{'、'.join(subjects)} ｜ 共 {len(selected)} 题
+【用户问题】{question}
+
+【错题摘要】
+{chr(10).join(digest_lines)}
+
+请严格输出精炼 JSON：
+{{
+  "title": "1句话概括本次 Review 主题",
+  "summary": "整体学情诊断摘要（80-150字）",
+  "common_patterns": ["共性问题1（标出涉及题号）", "共性问题2"],
+  "knowledge_links": ["关联考点/易混点串联1", "关联考点2"],
+  "answer_to_question": "针对【用户问题】的直接、分点解答",
+  "action_plan": ["复习行动建议1", "建议2", "建议3"]
+}}"""
+
+    raw = chat_completion(
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        image_rel_paths=None,
+        temperature=0.25,
+        timeout=90,
+        prefer_fast=bool(fast_mode and not deep_thinking),
+        disable_thinking=not deep_thinking,
+    )
+    parsed = extract_json_from_text(raw)
+    if not isinstance(parsed, dict) or not parsed.get("summary"):
+        raise ValueError("大模型未返回有效的综合复盘报告，请重试。")
+    return {
+        "title": str(parsed.get("title", "历史错题综合 Review 报告")).strip(),
+        "summary": str(parsed.get("summary", "")).strip(),
+        "common_patterns": [str(x).strip() for x in (parsed.get("common_patterns") or []) if str(x).strip()],
+        "knowledge_links": [str(x).strip() for x in (parsed.get("knowledge_links") or []) if str(x).strip()],
+        "answer_to_question": str(parsed.get("answer_to_question", "")).strip(),
+        "action_plan": [str(x).strip() for x in (parsed.get("action_plan") or []) if str(x).strip()],
     }

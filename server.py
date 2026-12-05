@@ -11,6 +11,7 @@ import os
 import re
 import socket
 import threading
+import time
 import urllib.parse
 import uuid
 import webbrowser
@@ -24,45 +25,66 @@ from typing import Any
 from analyzer import (
     analyze_mistakes,
     classify_subject,
+    enrich_structured_mistake,
     generate_targeted_practice,
     grade_practice_answers,
+    review_mistakes_batch,
 )
 from curriculum import SHANGHAI_GRADES, get_grade_config, get_subject_names_for_grade
 from database import (
     BASE_DIR,
     DATA_DIR,
     LLM_PRESETS,
+    TRASH_RETENTION_DAYS,
     UPLOADS_DIR,
     create_document,
     create_practice_set,
+    create_review_report,
     delete_document,
+    delete_documents_batch,
     delete_mistake,
+    delete_mistakes_batch,
+    delete_review_report,
     ensure_dirs,
     get_document,
     get_mistake,
+    get_mistakes_by_ids,
     get_practice_set,
+    get_review_report,
     get_setting,
     get_stats,
     init_db,
+    list_analysis_history,
     list_documents,
+    list_history_timeline,
     list_mistakes,
     list_practice_sets,
+    list_review_reports,
+    list_trash,
+    purge_expired_trash,
+    purge_trash_items,
+    record_analysis_snapshot,
     replace_mistakes_for_document,
+    restore_trash_items,
     set_setting,
     submit_practice_set,
     update_document,
     update_mistake,
+    upsert_structured_mistake,
 )
 from extractor import extract_content
 from llm_client import (
     LLMNotConfiguredError,
     fetch_available_models,
+    get_active_model_name,
     get_llm_config,
     is_llm_ready,
     test_connection,
 )
 
 STATIC_DIR = BASE_DIR / "static"
+JOBS: dict[str, dict[str, Any]] = {}
+JOBS_LOCK = threading.Lock()
 
 
 def _mask_key(key: str) -> str:
@@ -217,12 +239,22 @@ class CuotiHandler(BaseHTTPRequestHandler):
         # 保持控制台输出简洁清晰
         pass
 
+    def _send_cors_headers(self) -> None:
+        origin = self.headers.get("Origin") or "*"
+        self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Vary", "Origin")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        if self.headers.get("Access-Control-Request-Private-Network") == "true":
+            self.send_header("Access-Control-Allow-Private-Network", "true")
+
     def _send_json(self, payload: Any, status: int = 200) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        self._send_cors_headers()
         self.end_headers()
         self.wfile.write(raw)
 
@@ -248,6 +280,7 @@ class CuotiHandler(BaseHTTPRequestHandler):
     def do_OPTIONS(self) -> None:
         self.send_response(HTTPStatus.NO_CONTENT)
         self.send_header("Allow", "GET, POST, PATCH, DELETE, OPTIONS")
+        self._send_cors_headers()
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -265,6 +298,20 @@ class CuotiHandler(BaseHTTPRequestHandler):
             rel = urllib.parse.unquote(path[len("/files/") :])
             return self._serve_safe_file(DATA_DIR, rel)
 
+        if path == "/api/health":
+            current_grade = get_setting("current_grade", "grade_7")
+            grade_cfg = get_grade_config(current_grade)
+            return self._send_json(
+                {
+                    "ok": True,
+                    "service": "shanghai-cuoti-kb",
+                    "current_grade": current_grade,
+                    "current_grade_name": grade_cfg.get("name", current_grade),
+                    "llm_ready": is_llm_ready(),
+                    "stats": get_stats(current_grade),
+                }
+            )
+
         if path == "/api/bootstrap":
             current_grade = get_setting("current_grade", "grade_7")
             llm_cfg = get_llm_config()
@@ -272,6 +319,7 @@ class CuotiHandler(BaseHTTPRequestHandler):
                 "provider": llm_cfg["provider"],
                 "base_url": llm_cfg["base_url"],
                 "text_model": llm_cfg["text_model"],
+                "fast_model": llm_cfg["fast_model"],
                 "vision_model": llm_cfg["vision_model"],
                 "use_vision": llm_cfg["use_vision"],
                 "has_api_key": bool(llm_cfg["api_key"]),
@@ -293,23 +341,80 @@ class CuotiHandler(BaseHTTPRequestHandler):
             grade_id = qs.get("grade_id", [get_setting("current_grade", "grade_7")])[0]
             return self._send_json({"stats": get_stats(grade_id)})
 
+        if path == "/api/history/timeline":
+            grade_id = qs.get("grade_id", [None])[0]
+            subject = qs.get("subject", [None])[0]
+            date_range = qs.get("date_range", [None])[0]
+            start_date = qs.get("start_date", [None])[0]
+            end_date = qs.get("end_date", [None])[0]
+            keyword = qs.get("keyword", [None])[0]
+            limit = int(qs.get("limit", ["50"])[0] or 50)
+            return self._send_json(
+                {
+                    "timeline": list_history_timeline(
+                        grade_id=grade_id,
+                        subject=subject,
+                        date_range=date_range,
+                        start_date=start_date,
+                        end_date=end_date,
+                        keyword=keyword,
+                        limit=limit,
+                    )
+                }
+            )
+
+        if path == "/api/trash":
+            return self._send_json(list_trash(TRASH_RETENTION_DAYS))
+
+        if path == "/api/history/reviews":
+            limit = int(qs.get("limit", ["20"])[0] or 20)
+            return self._send_json({"reviews": list_review_reports(limit=limit)})
+
+        if re.match(r"^/api/history/reviews/[^/]+$", path):
+            review_id = path.split("/")[4]
+            rv = get_review_report(review_id)
+            if not rv:
+                return self._send_json({"error": "Review 报告不存在"}, 404)
+            covered_mistakes = get_mistakes_by_ids(rv.get("mistake_ids") or [])
+            return self._send_json({"review": rv, "mistakes": covered_mistakes})
+
         if path == "/api/documents":
             grade_id = qs.get("grade_id", [None])[0]
             subject = qs.get("subject", [None])[0]
-            return self._send_json({"documents": list_documents(grade_id=grade_id, subject=subject)})
+            date_range = qs.get("date_range", [None])[0]
+            start_date = qs.get("start_date", [None])[0]
+            end_date = qs.get("end_date", [None])[0]
+            return self._send_json(
+                {
+                    "documents": list_documents(
+                        grade_id=grade_id,
+                        subject=subject,
+                        date_range=date_range,
+                        start_date=start_date,
+                        end_date=end_date,
+                    )
+                }
+            )
 
         if path.startswith("/api/documents/"):
             doc_id = path.split("/")[3]
             doc = get_document(doc_id)
             if not doc:
                 return self._send_json({"error": "资料不存在"}, 404)
-            return self._send_json({"document": doc})
+            doc_mistakes = list_mistakes(document_id=doc_id)
+            return self._send_json({"document": doc, "mistakes": doc_mistakes})
 
         if path == "/api/mistakes":
             grade_id = qs.get("grade_id", [None])[0]
             subject = qs.get("subject", [None])[0]
             status = qs.get("mastery_status", [None])[0]
             keyword = qs.get("keyword", [None])[0]
+            sub_category = qs.get("sub_category", [None])[0]
+            source = qs.get("source", [None])[0]
+            date_range = qs.get("date_range", [None])[0]
+            start_date = qs.get("start_date", [None])[0]
+            end_date = qs.get("end_date", [None])[0]
+            document_id = qs.get("document_id", [None])[0]
             return self._send_json(
                 {
                     "mistakes": list_mistakes(
@@ -317,6 +422,12 @@ class CuotiHandler(BaseHTTPRequestHandler):
                         subject=subject,
                         mastery_status=status,
                         keyword=keyword,
+                        sub_category=sub_category,
+                        source=source,
+                        date_range=date_range,
+                        start_date=start_date,
+                        end_date=end_date,
+                        document_id=document_id,
                     )
                 }
             )
@@ -327,7 +438,20 @@ class CuotiHandler(BaseHTTPRequestHandler):
             if not mistake:
                 return self._send_json({"error": "错题不存在"}, 404)
             practices = list_practice_sets(mistake_id=mistake_id)
-            return self._send_json({"mistake": mistake, "practices": practices})
+            history = list_analysis_history(mistake_id)
+            return self._send_json({"mistake": mistake, "practices": practices, "history": history})
+
+        if path.startswith("/api/jobs/"):
+            job_id = path.split("/")[3]
+            with JOBS_LOCK:
+                job = JOBS.get(job_id)
+                snapshot = dict(job) if job else None
+            if not snapshot:
+                return self._send_json({"error": "任务不存在或已过期"}, 404)
+            snapshot["elapsed_sec"] = round(
+                (snapshot.get("finished_at") or time.monotonic()) - snapshot["started_at"], 1
+            )
+            return self._send_json(snapshot)
 
         if path == "/api/practices":
             mistake_id = qs.get("mistake_id", [None])[0]
@@ -337,7 +461,16 @@ class CuotiHandler(BaseHTTPRequestHandler):
         if path == "/api/export/mistakes":
             grade_id = qs.get("grade_id", [get_setting("current_grade", "grade_7")])[0]
             subject = qs.get("subject", ["全部"])[0]
-            return self._export_printable_html(grade_id, subject)
+            date_range = qs.get("date_range", [None])[0]
+            start_date = qs.get("start_date", [None])[0]
+            end_date = qs.get("end_date", [None])[0]
+            return self._export_printable_html(
+                grade_id,
+                subject,
+                date_range=date_range,
+                start_date=start_date,
+                end_date=end_date,
+            )
 
         return self._send_json({"error": "接口不存在"}, 404)
 
@@ -373,6 +506,7 @@ class CuotiHandler(BaseHTTPRequestHandler):
                     "base_url": str(data.get("base_url", existing["base_url"])).strip().rstrip("/"),
                     "api_key": new_key,
                     "text_model": str(data.get("text_model", existing["text_model"])).strip(),
+                    "fast_model": str(data.get("fast_model", existing.get("fast_model", ""))).strip(),
                     "vision_model": str(data.get("vision_model", existing["vision_model"])).strip(),
                     "use_vision": bool(data.get("use_vision", existing["use_vision"])),
                 }
@@ -417,6 +551,143 @@ class CuotiHandler(BaseHTTPRequestHandler):
 
             if path == "/api/documents/upload":
                 return self._handle_upload()
+
+            if path == "/api/documents/batch-delete":
+                data = self._read_json_body()
+                doc_ids = data.get("document_ids") or []
+                permanent = bool(data.get("permanent", False))
+                deleted = delete_documents_batch(doc_ids, permanent=permanent)
+                return self._send_json({"ok": True, "deleted": deleted, "permanent": permanent})
+
+            if path == "/api/mistakes/batch-delete":
+                data = self._read_json_body()
+                mistake_ids = data.get("mistake_ids") or []
+                permanent = bool(data.get("permanent", False))
+                deleted = delete_mistakes_batch(mistake_ids, permanent=permanent)
+                return self._send_json({"ok": True, "deleted": deleted, "permanent": permanent})
+
+            if path == "/api/trash/restore":
+                data = self._read_json_body()
+                item_type = str(data.get("type", "")).strip()
+                ids = data.get("ids") or []
+                restored = restore_trash_items(item_type, ids)
+                return self._send_json({"ok": True, "restored": restored})
+
+            if path == "/api/trash/purge":
+                data = self._read_json_body()
+                item_type = str(data.get("type", "")).strip()
+                ids = data.get("ids") or []
+                res = purge_trash_items(item_type, ids)
+                return self._send_json({"ok": True, "purged": res})
+
+            if path == "/api/mistakes/import-structured":
+                data = self._read_json_body()
+                grade_id = str(data.get("grade_id") or get_setting("current_grade", "grade_7")).strip()
+                valid_ids = {g["id"] for g in SHANGHAI_GRADES}
+                if grade_id not in valid_ids:
+                    grade_id = get_setting("current_grade", "grade_7")
+                subject = str(data.get("subject") or "语文").strip()
+                sub_category = str(data.get("sub_category") or "").strip()
+                question_text = str(data.get("question_text") or "").strip()
+                if not question_text:
+                    return self._send_json({"error": "question_text 不能为空"}, 400)
+
+                student_answer = str(data.get("student_answer") or "").strip()
+                correct_answer = str(data.get("correct_answer") or "").strip()
+                raw_expl = str(data.get("raw_explanation") or data.get("knowledge_explanation") or "").strip()
+                raw_analysis = str(data.get("error_analysis") or "").strip()
+                if not raw_analysis:
+                    if student_answer and correct_answer:
+                        raw_analysis = f"作答为「{student_answer}」，正确答案为「{correct_answer}」。{raw_expl}".strip()
+                    else:
+                        raw_analysis = raw_expl or "由伴随采集插件记录，建议结合考点复习并点击「AI 深度精讲」。"
+
+                kps = data.get("knowledge_points")
+                if isinstance(kps, str):
+                    kps = [kps]
+                if not kps:
+                    kps = [sub_category] if sub_category else [subject]
+
+                error_type = str(data.get("error_type") or ("薄弱知识卡" if "生字" in sub_category or "诗词" in sub_category or "文言" in sub_category else "概念混淆")).strip()
+                key_reminder = str(data.get("key_reminder") or "").strip()
+                difficulty = str(data.get("difficulty") or "中等").strip()
+                knowledge_explanation = raw_expl
+
+                enriched = False
+                if bool(data.get("auto_enrich")) and is_llm_ready():
+                    try:
+                        ai_res = enrich_structured_mistake(
+                            {
+                                "grade_id": grade_id,
+                                "subject": subject,
+                                "sub_category": sub_category,
+                                "question_text": question_text,
+                                "student_answer": student_answer,
+                                "correct_answer": correct_answer,
+                                "error_analysis": raw_analysis,
+                                "knowledge_explanation": raw_expl,
+                            }
+                        )
+                        error_type = ai_res["error_type"] or error_type
+                        raw_analysis = ai_res["error_analysis"] or raw_analysis
+                        kps = ai_res["knowledge_points"] or kps
+                        knowledge_explanation = ai_res["knowledge_explanation"] or knowledge_explanation
+                        key_reminder = ai_res["key_reminder"] or key_reminder
+                        difficulty = ai_res["difficulty"] or difficulty
+                        enriched = True
+                    except Exception:
+                        pass
+
+                mistake, created = upsert_structured_mistake(
+                    grade_id=grade_id,
+                    subject=subject,
+                    question_text=question_text,
+                    student_answer=student_answer,
+                    correct_answer=correct_answer,
+                    error_type=error_type,
+                    error_analysis=raw_analysis,
+                    knowledge_points=kps,
+                    knowledge_explanation=knowledge_explanation,
+                    key_reminder=key_reminder,
+                    difficulty=difficulty,
+                    source=str(data.get("source") or "zhwhxx").strip(),
+                    sub_category=sub_category,
+                    external_key=str(data.get("external_key") or "").strip(),
+                    source_url=str(data.get("source_url") or "").strip(),
+                    archive_title=str(data.get("archive_title") or "").strip(),
+                )
+                return self._send_json(
+                    {
+                        "ok": True,
+                        "created": created,
+                        "enriched": enriched,
+                        "mistake": mistake,
+                        "stats": get_stats(grade_id),
+                    }
+                )
+
+            if re.match(r"^/api/mistakes/[^/]+/enrich$", path):
+                mistake_id = path.split("/")[3]
+                mistake = get_mistake(mistake_id)
+                if not mistake:
+                    return self._send_json({"error": "错题不存在"}, 404)
+                if not list_analysis_history(mistake_id):
+                    record_analysis_snapshot(mistake_id, action="initial", note="精讲前原版记录")
+                try:
+                    ai_res = enrich_structured_mistake(mistake)
+                except LLMNotConfiguredError as exc:
+                    return self._send_json({"error": str(exc), "code": "LLM_NOT_CONFIGURED"}, 400)
+                updated = update_mistake(
+                    mistake_id,
+                    error_type=ai_res["error_type"],
+                    error_analysis=ai_res["error_analysis"],
+                    knowledge_points=ai_res["knowledge_points"],
+                    knowledge_explanation=ai_res["knowledge_explanation"],
+                    key_reminder=ai_res["key_reminder"],
+                    difficulty=ai_res["difficulty"],
+                )
+                record_analysis_snapshot(mistake_id, action="enrich", note="AI 重新深度精讲")
+                return self._send_json({"ok": True, "mistake": updated})
 
             if re.match(r"^/api/documents/[^/]+/confirm-subject$", path):
                 doc_id = path.split("/")[3]
@@ -485,6 +756,55 @@ class CuotiHandler(BaseHTTPRequestHandler):
                 data = self._read_json_body()
                 count = max(1, min(5, int(data.get("count", 3))))
                 difficulty = str(data.get("difficulty", "阶梯巩固（基础+变式）"))
+                is_async = bool(data.get("async"))
+                if not is_llm_ready():
+                    return self._send_json(
+                        {
+                            "error": "尚未配置大模型 API Key（请在右上角【模型设置】中填写）。",
+                            "code": "LLM_NOT_CONFIGURED",
+                        },
+                        400,
+                    )
+
+                if is_async:
+                    job_id = f"job_{uuid.uuid4().hex[:10]}"
+                    model_used = get_active_model_name(prefer_fast=True, has_images=False)
+                    with JOBS_LOCK:
+                        JOBS[job_id] = {
+                            "job_id": job_id,
+                            "status": "running",
+                            "model": model_used,
+                            "mistake_id": mistake_id,
+                            "started_at": time.monotonic(),
+                            "finished_at": None,
+                            "practice": None,
+                            "error": "",
+                        }
+
+                    def _run_job() -> None:
+                        try:
+                            gen = generate_targeted_practice(mistake, count=count, target_difficulty=difficulty)
+                            pset = create_practice_set(
+                                mistake_id=mistake_id,
+                                grade_id=mistake["grade_id"],
+                                subject=mistake["subject"],
+                                target_weakness=gen["target_weakness"],
+                                difficulty=difficulty,
+                                questions=gen["questions"],
+                            )
+                            with JOBS_LOCK:
+                                JOBS[job_id]["status"] = "done"
+                                JOBS[job_id]["practice"] = pset
+                                JOBS[job_id]["finished_at"] = time.monotonic()
+                        except Exception as exc:
+                            with JOBS_LOCK:
+                                JOBS[job_id]["status"] = "error"
+                                JOBS[job_id]["error"] = str(exc)
+                                JOBS[job_id]["finished_at"] = time.monotonic()
+
+                    threading.Thread(target=_run_job, daemon=True).start()
+                    return self._send_json({"job_id": job_id, "status": "running", "model": model_used}, 202)
+
                 try:
                     gen = generate_targeted_practice(mistake, count=count, target_difficulty=difficulty)
                 except LLMNotConfiguredError as exc:
@@ -499,6 +819,83 @@ class CuotiHandler(BaseHTTPRequestHandler):
                     questions=gen["questions"],
                 )
                 return self._send_json({"practice": pset})
+
+            if path == "/api/history/review":
+                data = self._read_json_body()
+                mistake_ids = data.get("mistake_ids") or []
+                user_question = str(data.get("user_question", "")).strip()
+                mistakes = get_mistakes_by_ids(mistake_ids)
+                if not mistakes:
+                    return self._send_json({"error": "请先勾选至少 1 条历史错题记录。"}, 400)
+                if not is_llm_ready():
+                    return self._send_json(
+                        {"error": "尚未配置大模型 API Key（请在右上角【模型设置】中填写）。", "code": "LLM_NOT_CONFIGURED"},
+                        400,
+                    )
+
+                grade_label = str(data.get("grade_id") or (mistakes[0].get("grade_id") if mistakes else "all"))
+                subj_set = {m.get("subject", "") for m in mistakes if m.get("subject")}
+                subj_label = next(iter(subj_set)) if len(subj_set) == 1 else "跨学科综合"
+                fast_mode = bool(data.get("fast_mode", False))
+                deep_thinking = bool(data.get("deep_thinking", False))
+
+                if bool(data.get("async")):
+                    job_id = f"job_{uuid.uuid4().hex[:10]}"
+                    model_used = get_active_model_name(prefer_fast=bool(fast_mode and not deep_thinking), has_images=False)
+                    with JOBS_LOCK:
+                        JOBS[job_id] = {
+                            "job_id": job_id,
+                            "type": "review",
+                            "status": "running",
+                            "model": model_used,
+                            "started_at": time.monotonic(),
+                            "finished_at": None,
+                            "review": None,
+                            "error": "",
+                        }
+
+                    def _run_review() -> None:
+                        try:
+                            rep = review_mistakes_batch(
+                                mistakes,
+                                user_question=user_question,
+                                fast_mode=fast_mode,
+                                deep_thinking=deep_thinking,
+                            )
+                            saved = create_review_report(
+                                grade_id=grade_label,
+                                subject=subj_label,
+                                mistake_ids=[m["id"] for m in mistakes],
+                                user_question=user_question or "总结共性失分点与复习建议",
+                                report=rep,
+                            )
+                            with JOBS_LOCK:
+                                JOBS[job_id]["status"] = "done"
+                                JOBS[job_id]["review"] = saved
+                                JOBS[job_id]["finished_at"] = time.monotonic()
+                        except Exception as exc:
+                            with JOBS_LOCK:
+                                JOBS[job_id]["status"] = "error"
+                                JOBS[job_id]["error"] = str(exc)
+                                JOBS[job_id]["finished_at"] = time.monotonic()
+
+                    threading.Thread(target=_run_review, daemon=True).start()
+                    return self._send_json({"job_id": job_id, "status": "running", "model": model_used}, 202)
+
+                rep = review_mistakes_batch(
+                    mistakes,
+                    user_question=user_question,
+                    fast_mode=fast_mode,
+                    deep_thinking=deep_thinking,
+                )
+                saved = create_review_report(
+                    grade_id=grade_label,
+                    subject=subj_label,
+                    mistake_ids=[m["id"] for m in mistakes],
+                    user_question=user_question or "总结共性失分点与复习建议",
+                    report=rep,
+                )
+                return self._send_json({"review": saved})
 
             if re.match(r"^/api/practices/[^/]+/submit$", path):
                 practice_id = path.split("/")[3]
@@ -537,14 +934,20 @@ class CuotiHandler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+        permanent = qs.get("permanent", ["0"])[0] in ("1", "true", "True")
         if re.match(r"^/api/mistakes/[^/]+$", path):
             mistake_id = path.split("/")[3]
-            ok = delete_mistake(mistake_id)
-            return self._send_json({"ok": ok}, 200 if ok else 404)
+            ok = delete_mistake(mistake_id, permanent=permanent)
+            return self._send_json({"ok": ok, "permanent": permanent}, 200 if ok else 404)
         if re.match(r"^/api/documents/[^/]+$", path):
             doc_id = path.split("/")[3]
-            ok = delete_document(doc_id)
-            return self._send_json({"ok": ok}, 200 if ok else 404)
+            ok = delete_document(doc_id, permanent=permanent)
+            return self._send_json({"ok": ok, "permanent": permanent}, 200 if ok else 404)
+        if re.match(r"^/api/history/reviews/[^/]+$", path):
+            review_id = path.split("/")[4]
+            ok = delete_review_report(review_id, permanent=permanent)
+            return self._send_json({"ok": ok, "permanent": permanent}, 200 if ok else 404)
         return self._send_json({"error": "接口不存在"}, 404)
 
     def _handle_upload(self) -> None:
@@ -643,9 +1046,22 @@ class CuotiHandler(BaseHTTPRequestHandler):
             ctype = f"{ctype}; charset=utf-8"
         self._send_bytes(target.read_bytes(), ctype or "application/octet-stream")
 
-    def _export_printable_html(self, grade_id: str, subject: str) -> None:
+    def _export_printable_html(
+        self,
+        grade_id: str,
+        subject: str,
+        date_range: str | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> None:
         grade_cfg = get_grade_config(grade_id)
-        mistakes = list_mistakes(grade_id=grade_id, subject=subject)
+        mistakes = list_mistakes(
+            grade_id=grade_id,
+            subject=subject,
+            date_range=date_range,
+            start_date=start_date,
+            end_date=end_date,
+        )
         cards_html: list[str] = []
         for idx, m in enumerate(mistakes, start=1):
             kps = "、".join(m.get("knowledge_points") or [])
@@ -711,6 +1127,16 @@ def main() -> None:
     args = parser.parse_args()
 
     init_db()
+
+    def _trash_gc_loop() -> None:
+        while True:
+            time.sleep(1800)
+            try:
+                purge_expired_trash(TRASH_RETENTION_DAYS)
+            except Exception:
+                pass
+
+    threading.Thread(target=_trash_gc_loop, daemon=True).start()
     port = args.port or _find_available_port(8765)
     server = ThreadingHTTPServer((args.host, port), CuotiHandler)
     url = f"http://{args.host}:{port}/"

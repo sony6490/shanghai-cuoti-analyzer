@@ -29,6 +29,7 @@ def get_llm_config() -> dict[str, Any]:
         "base_url": str(cfg.get("base_url", "")).strip().rstrip("/"),
         "api_key": str(cfg.get("api_key", "")).strip(),
         "text_model": str(cfg.get("text_model", "")).strip(),
+        "fast_model": str(cfg.get("fast_model", "")).strip(),
         "vision_model": str(cfg.get("vision_model", "")).strip(),
         "use_vision": bool(cfg.get("use_vision", True)),
     }
@@ -36,11 +37,20 @@ def get_llm_config() -> dict[str, Any]:
 
 def is_llm_ready(cfg: dict[str, Any] | None = None) -> bool:
     c = cfg or get_llm_config()
-    if not c["base_url"] or not (c["text_model"] or c["vision_model"]):
+    if not c["base_url"] or not (c["text_model"] or c["fast_model"] or c["vision_model"]):
         return False
     if c["provider"] == "ollama":
         return True
     return bool(c["api_key"])
+
+
+def get_active_model_name(prefer_fast: bool = False, has_images: bool = False) -> str:
+    cfg = get_llm_config()
+    if has_images and cfg["use_vision"] and cfg["vision_model"]:
+        return _sanitize_model_name(cfg["vision_model"])
+    if prefer_fast and cfg["fast_model"]:
+        return _sanitize_model_name(cfg["fast_model"])
+    return _sanitize_model_name(cfg["text_model"] or cfg["fast_model"] or cfg["vision_model"])
 
 
 def _encode_image_data_url(rel_path: str) -> str | None:
@@ -58,8 +68,10 @@ def chat_completion(
     image_rel_paths: list[str] | None = None,
     temperature: float = 0.2,
     timeout: int = 120,
+    prefer_fast: bool = False,
+    disable_thinking: bool = True,
 ) -> str:
-    """调用 OpenAI 兼容 /chat/completions；如配置了视觉模型且提供图片，优先使用视觉模型，失败时降级文本模型。"""
+    """调用 OpenAI 兼容 /chat/completions；如配置了视觉模型且提供图片，优先使用视觉模型，失败时降级文本模型；prefer_fast=True 时优先用快速模型。"""
     cfg = get_llm_config()
     if not is_llm_ready(cfg):
         raise LLMNotConfiguredError("尚未配置大模型 API Key（请在右上角【模型设置】中填写 DeepSeek / 通义千问 / 智谱 / Kimi 或本地 Ollama 配置）。")
@@ -84,12 +96,17 @@ def chat_completion(
                 ],
                 temperature=temperature,
                 timeout=timeout,
+                disable_thinking=disable_thinking,
             )
         except LLMRequestError:
-            if not cfg["text_model"]:
+            if not (cfg["text_model"] or cfg["fast_model"]):
                 raise
 
-    model_name = cfg["text_model"] or cfg["vision_model"]
+    if prefer_fast and cfg["fast_model"]:
+        model_name = cfg["fast_model"]
+    else:
+        model_name = cfg["text_model"] or cfg["fast_model"] or cfg["vision_model"]
+
     return _post_chat(
         base_url=cfg["base_url"],
         api_key=cfg["api_key"] or "ollama",
@@ -100,6 +117,7 @@ def chat_completion(
         ],
         temperature=temperature,
         timeout=timeout,
+        disable_thinking=disable_thinking,
     )
 
 
@@ -120,24 +138,29 @@ def _post_chat(
     messages: list[dict[str, Any]],
     temperature: float,
     timeout: int,
+    disable_thinking: bool = True,
 ) -> str:
     url = f"{base_url}/chat/completions"
-    payload = {
-        "model": _sanitize_model_name(model),
+    clean_model = _sanitize_model_name(model)
+    payload: dict[str, Any] = {
+        "model": clean_model,
         "messages": messages,
         "temperature": temperature,
     }
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=body,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        },
-        method="POST",
-    )
-    try:
+    if disable_thinking and ("aliyuncs.com" in base_url or "qwen" in clean_model.lower()):
+        payload["enable_thinking"] = False
+
+    def _send(pl: dict[str, Any]) -> str:
+        body = json.dumps(pl, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+            },
+            method="POST",
+        )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         choices = data.get("choices") or []
@@ -150,8 +173,18 @@ def _post_chat(
                 part.get("text", "") for part in content if isinstance(part, dict)
             )
         return str(content).strip()
+
+    try:
+        return _send(payload)
     except urllib.error.HTTPError as exc:
         err_text = exc.read().decode("utf-8", errors="ignore")
+        # 若网关/模型不支持 enable_thinking 参数，自动去掉后重试一次
+        if exc.code == 400 and "enable_thinking" in payload and "enable_thinking" in err_text:
+            payload.pop("enable_thinking", None)
+            try:
+                return _send(payload)
+            except Exception as retry_exc:
+                raise LLMRequestError(f"模型接口错误: {retry_exc}") from retry_exc
         raise LLMRequestError(f"模型接口 HTTP {exc.code}: {err_text[:400]}") from exc
     except urllib.error.URLError as exc:
         raise LLMRequestError(f"无法连接到模型接口 ({url}): {exc.reason}") from exc
