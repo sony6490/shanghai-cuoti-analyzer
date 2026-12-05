@@ -103,6 +103,16 @@ def chat_completion(
     )
 
 
+def _sanitize_model_name(model: str) -> str:
+    """防止误把多模型斜杠列表（如 a/b/c）直接当成单个模型 ID 发送。"""
+    m = str(model or "").strip()
+    if m.count("/") >= 2:
+        parts = [p.strip() for p in m.split("/") if p.strip()]
+        if parts:
+            return parts[0]
+    return m
+
+
 def _post_chat(
     base_url: str,
     api_key: str,
@@ -113,7 +123,7 @@ def _post_chat(
 ) -> str:
     url = f"{base_url}/chat/completions"
     payload = {
-        "model": model,
+        "model": _sanitize_model_name(model),
         "messages": messages,
         "temperature": temperature,
     }

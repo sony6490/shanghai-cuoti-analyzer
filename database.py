@@ -20,10 +20,10 @@ LLM_PRESETS: dict[str, dict[str, Any]] = {
     "bailian_token_plan": {
         "label": "阿里云百炼 Token Plan（订阅套餐 sk-sp-）",
         "base_url": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
-        "text_model": "qwen3.7-plus",
-        "vision_model": "qwen3.7-plus",
-        "suggested_models": ["qwen3.7-plus", "qwen3.8-max", "qwen4-max", "qwen3.8-flash", "auto"],
-        "hint": "请填写百炼 Token Plan 页面生成的专属 Key（sk-sp- 开头）。若提示模型不存在，可点下方【拉取可用模型】查看当前套餐实际可用模型 ID。",
+        "text_model": "qwen3.8-max",
+        "vision_model": "qwen4-max",
+        "suggested_models": ["qwen3.8-max", "qwen4-max", "qwen3.7-plus", "qwen3.8-flash", "deepseek-v4-pro", "glm-5.4", "auto"],
+        "hint": "请填写百炼 Token Plan 专属 Key（sk-sp- 开头）。注意：每个模型框内只填 1 个模型名（不要用 / 拼接多个）。",
     },
     "bailian_coding_plan": {
         "label": "阿里云百炼 Coding Plan（编程套餐 sk-sp-）",
